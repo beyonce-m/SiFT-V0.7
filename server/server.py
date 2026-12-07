@@ -26,6 +26,8 @@ class Server:
         print('Listening on ' + self.server_ip + ':' + str(self.server_port))
         self.accept_connections()
 
+# TODO -- Server must load SK/PK server and pass to INIT protocol
+
 
     def load_users(self, usersfile):
         users = {}
