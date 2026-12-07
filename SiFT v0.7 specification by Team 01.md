@@ -6,7 +6,7 @@ This document specifies version 0.7 of the Simple File Transfer (SiFT) protocol.
 - __lst__ --> List content of the current working directory: Returns to the client the list of files and directories in the current working directory on the server. 
 - __chd__ --> Change directory: Changes the current working directory on the server. The name of the target directory is provided as an argument to the chd command.
 - __mkd__ --> Make directory: Creates a new directory on the server. The name of the directory to be created is provided as an argument to the mkd command.
-- __del__ --> Delete file or directory: Deletes a file or a directory on the server. The name of the file or directory to be deleted is provided as an argument to the del command.
+- __del__ --> Delete file or directory: Deletes a file or a directory on the server. T`he name of the file or directory to be deleted is provided as an argument to the del command.
 - __upl__ --> Upload file: Uploads a file from the client to the server. The name of the file to be uploaded is provided as an argument to the upl command and the file is put in the current working directory on the server.
 - __dnl__ --> Download file: Downloads a file from the current working directory of the server to the client. The name of the file to be downloaded is provided as an argument to the dnl command.
 
