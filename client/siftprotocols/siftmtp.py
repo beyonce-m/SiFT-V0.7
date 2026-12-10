@@ -10,30 +10,44 @@ class SiFT_MTP_Error(Exception):
         self.err_msg = err_msg
 
 class SiFT_MTP:
-	def __init__(self, peer_socket, key):
+	def __init__(self, peer_socket, key_sending, key_recieved):
 
 		self.DEBUG = True
 		# --------- CONSTANTS ------------
 		self.version_major = 0
-		self.version_minor = 6
-		self.msg_hdr_ver = b'\x00\x06'
+		self.version_minor = 7
+		self.msg_hdr_ver = b'\x00\x07'
 		self.size_msg_hdr = 16
 		self.size_msg_hdr_ver = 2
 		self.size_msg_hdr_typ = 2
 		self.size_msg_hdr_len = 2
 
-		#Jen edits-------
+		#Jen edits------- Prj 1
 		self.size_msg_hdr_sqn = 2
 		self.size_msg_hdr_rnd = 6
 		self.size_msg_hdr_rsv = 2
 		self.size_mac_len = 12
 		self.rsv = b'\x00\x00'
-		self.key = key
 
-		# initialize sqns to one
+		#-------------
+		# Jen edits Part 3
+		# From implementation (FI): "MTP uses a separate AES key in each direction."
+		self.key_sending = key_sending
+		self.key_recieved = key_recieved
+		self.max_sqn = 65535
+
+		#(FI): "The AES-GCM nonce is extended from 8 to 12 bytes by prefixing it with four `00` bytes."
+		self.nonce_prefix = b'\x00\x00\x00\x00'
+		#-------------
+
+
+
+
+
+		# initialize sqns to one Prj 1
 		self.sqn_s = 1
 		self.sqn_r = 1
-		#----------------
+		#---------------- Proj 1
 
 		self.type_login_req =    b'\x00\x00'
 		self.type_login_res =    b'\x00\x10'
@@ -91,9 +105,6 @@ class SiFT_MTP:
 
 	# tries to receive the encrypted message, if valid, incrementing sqn
 	def receive_msg(self):
-
-		# if self.msg_len < self.size_msg_hdr + self.size_mac_len:
-		# 	raise SiFT_MTP_Error('Invalid header message length')
 		
 		try:
 			msg_hdr = self.receive_bytes(self.size_msg_hdr)
@@ -113,6 +124,14 @@ class SiFT_MTP:
 
 		if parsed_msg_hdr['sqn'] != self.sqn_r.to_bytes(self.size_msg_hdr_sqn,"big"):
 			raise SiFT_MTP_Error('Invalid sequence number')
+
+		#Prj 3 Jen change ----------
+		# (FI): "Check rsv is `00 00"
+		if parsed_msg_hdr['rsv'] != self.rsv:
+			raise SiFT_MTP_Error('Invalid rsv')
+
+
+		#----------
 		
 
 		msg_len = int.from_bytes(parsed_msg_hdr['len'], byteorder='big')
@@ -131,8 +150,9 @@ class SiFT_MTP:
 		
 		encrypted_payload = msg_body[:-self.size_mac_len]
 		mac = msg_body[-self.size_mac_len:]
-		nonce = parsed_msg_hdr['sqn'] + parsed_msg_hdr['rnd']
-		cipher = AES.new(self.key, AES.MODE_GCM, nonce=nonce, mac_len=self.size_mac_len)
+		nonce = self.nonce_prefix + parsed_msg_hdr['sqn'] + parsed_msg_hdr['rnd']
+		# We now have keys one specifically for recieving 
+		cipher = AES.new(self.key_recieved, AES.MODE_GCM, nonce=nonce, mac_len=self.size_mac_len)
 
 		try:
 			cipher.update(msg_hdr)
@@ -166,16 +186,22 @@ class SiFT_MTP:
 	# builds and sends message of a given type using the provided payload
 	def send_msg(self, msg_type, msg_payload):
 
+		#Project 3 - Jen Changes:
+		#new connection with a new Init exchange is needed before more messages can be sent if reached max
+		if self.sqn_s > self.max_sqn:
+			raise SiFT_MTP_Error('Limit reached, needs new connection.')
+
 		# build encrypted message
 		msg_sqn = self.sqn_s.to_bytes(self.size_msg_hdr_sqn, byteorder="big")
 		msg_rnd = get_random_bytes(self.size_msg_hdr_rnd)
-		
-		nonce = msg_sqn + msg_rnd
+
+		#Jen update Proj 3 we now have a prefix
+		nonce = self.nonce_prefix+ msg_sqn + msg_rnd
 
 		msg_size = self.size_msg_hdr + len(msg_payload) + self.size_mac_len
 		msg_hdr_len = msg_size.to_bytes(self.size_msg_hdr_len, byteorder='big')
 
-		cipher = AES.new(self.key, AES.MODE_GCM, nonce=nonce, mac_len=self.size_mac_len)
+		cipher = AES.new(self.key_sending, AES.MODE_GCM, nonce=nonce, mac_len=self.size_mac_len)
 
 		# header = 		ver  	   |    typ   |  	 len    |  	sqn   |	  rnd 	|   rsv
 		msg_hdr = self.msg_hdr_ver + msg_type + msg_hdr_len + msg_sqn + msg_rnd + self.rsv
