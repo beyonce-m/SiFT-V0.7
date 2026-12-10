@@ -7,8 +7,6 @@ from Crypto.Hash import SHA256
 from Crypto.Signature import eddsa
 from Crypto.Protocol.DH import key_agreement
 
-
-
 # from siftprotocols.siftmtp import SiFT_MTP, SiFT_MTP_Error
 
 class SiFT_INIT_Error(Exception):
@@ -18,6 +16,7 @@ class SiFT_INIT_Error(Exception):
 class SiFT_INIT:
     def __init__(self, peer_socket):
         self.peer_socket = peer_socket
+        self.DEBUG = True
         self.version_major = 0
         self.version_minor = 7
         self.msg_hdr_ver = b'\x00\x07'
@@ -91,7 +90,7 @@ class SiFT_INIT:
         if len(msg_body) != msg_len - self.size_msg_hdr: 
             raise SiFT_INIT_Error('Incomplete message body reveived')
         
-        return msg_body
+        return parsed_msg_hdr['typ'], msg_body, msg_hdr + msg_body
 
     def send_bytes(self, bytes_to_send):
         try:
@@ -102,7 +101,7 @@ class SiFT_INIT:
     def send_msg(self, msg_type, msg_payload):
 
         # build encrypted message
-        msg_size = self.size_msg_hdr + len(msg_payload) + self.size_mac_len
+        msg_size = self.size_msg_hdr + len(msg_payload)
         msg_hdr_len = msg_size.to_bytes(self.size_msg_hdr_len, byteorder='big')
 
         # header = 		ver  	   |    typ   |  	 len    /
@@ -121,6 +120,8 @@ class SiFT_INIT:
             self.send_bytes(msg_hdr + msg_payload)
         except SiFT_INIT_Error as e:
             raise SiFT_INIT_Error('Unable to send message to peer --> ' + e.err_msg)
+
+        return msg_hdr + msg_payload
         
 
     def build_client_hello(self, client_pk, nonce_cli):
@@ -138,29 +139,6 @@ class SiFT_INIT:
         signature = payload[96:160]
         return server_pk, nonce_srv, PK_srv, signature
 
-    def client_hello(self):
-        sk_cli = ECC.generate(curve='Curve25519')
-        client_pk = sk_cli.public_key()
-        nonce_cli = get_random_bytes(self.size_nonce)
-
-        payload = self.build_client_hello(client_pk, nonce_cli)
-        try:
-            self.send_msg(self.type_init_client_hello, payload)
-        except SiFT_INIT_Error as e:
-            raise SiFT_INIT_Error('Unable to send client hello --> ' + e.err_msg)
-
-        return sk_cli, nonce_cli
-
-    def receive_server_hello(self):
-        try:
-            msg_type, payload, server_hello_msg = self.receive_msg()
-        except  SiFT_INIT_Error as e:
-            raise SiFT_INIT_Error('Unable to receive server hello --> ' + e.err_msg)
-
-        if msg_type != self.type_init_server_hello:
-            raise SiFT_INIT_Error('Server hello expected, but received something else')
-
-        return server_hello_msg
 
     #TODO
     #3. __Server verification__: 
@@ -178,35 +156,6 @@ class SiFT_INIT:
             raise SiFT_INIT_Error('Unexpected length of signed data')
         return data
 
-    def signature_verify(self, pk_srv_raw, signed_data, signature):
-        try:
-            key = eddsa.import_public_key(pk_srv_raw)
-            eddsa.new(key, 'rfc8032').verify(signed_data, signature)
-        except ValueError:
-            raise SiFT_INIT_Error("Unexpected signature")
-
-    def recieve_user_response(self, response):
-        response = response.strip().lower()
-
-        if response == 'y':
-            return True
-        elif response == 'n':
-            raise SiFT_INIT_Error('Public key rejected')
-        else:
-            raise SiFT_INIT_Error('Invalid response')
-
-    def verify_server(self, client_hello_msg, server_hello_msg):
-        server_pk, nonce_srv, PK_srv, signature = self.parse_server_hello(server_hello_msg[self.size_msg_hdr:])
-
-        data = self.build_sig_data(client_hello_msg, server_hello_msg[:104])
-
-        if not self.signature_verify(PK_srv, data, signature):
-            raise SiFT_INIT_Error('Verification failed')
-
-        fingerprint = SHA256.new(PK_srv).hexdigest()
-        print('Server key fingerprint:' + fingerprint )
-        self.recieve_user_response(input('Accept key? (y/n)'))
-        return server_pk
     
     def server_hello(self, sk_srv):
         try:
@@ -236,16 +185,6 @@ class SiFT_INIT:
 
         return sk_eph, client_pk_raw, client_hello_msg, server_hello_msg
 
-#TODO 4. __Shared secret__:
-#  Both parties compute the shared secret SS 
-# from their own ephemeral private key and the
-#  ephemeral public key of the other party:
-
-	# ```
-	# SS = X25519(sk_cli, server_pk)    (client)
-	# SS = X25519(sk_srv, client_pk)    (server)
-	# ```
-
     def generate_ephemeral(self, sk_own, pk_other_raw):
         # client: SS = X25519(sk_cli, server_pk)
         # server: SS = X25519(sk_eph, client_pk)
@@ -262,6 +201,9 @@ class SiFT_INIT:
             ss = key_agreement(static_priv=sk_own, static_pub=pk_other, kdf=kdf)
         except (ValueError, TypeError):
             raise SiFT_INIT_Error('X25519 public key rejected')
+
+        if ss == bytes(32):
+            raise SiFT_INIT_Error('Shared secret is all zero')
 
         return ss
 
@@ -281,9 +223,22 @@ class SiFT_INIT:
 
         prk = self.hkdf_extract(H, ss)
 
-        return {
+        keys = {
             'cli_to_srv':   self.hkdf_expand(prk, b'SiFT v0.7 K_cli_to_srv'),
             'srv_to_cli':   self.hkdf_expand(prk, b'SiFT v0.7 K_srv_to_cli'),
             'cli_finished': self.hkdf_expand(prk, b'SiFT v0.7 K_cli_finished'),
             'srv_finished': self.hkdf_expand(prk, b'SiFT v0.7 K_srv_finished'),
         }
+
+        return keys, H
+
+    #TODO 
+    # client finished and server finished  and completion are still needed
+    def handle_init_server(self):
+        #   receive client hello
+        # server_hello(...)
+        # derive keys
+        # receive client finished and compare with hmac.compare_digest
+        # send server finished
+        # return (K_cli_to_srv, K_srv_to_cli)
+        pass
