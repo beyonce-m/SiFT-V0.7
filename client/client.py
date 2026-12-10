@@ -7,6 +7,8 @@ from siftprotocols.siftlogin import SiFT_LOGIN, SiFT_LOGIN_Error
 from siftprotocols.siftcmd import SiFT_CMD, SiFT_CMD_Error
 from siftprotocols.siftupl import SiFT_UPL, SiFT_UPL_Error
 from siftprotocols.siftdnl import SiFT_DNL, SiFT_DNL_Error
+from siftprotocols.siftinit import SiFT_INIT, SiFT_INIT_Error
+
 
 # ----------- CONFIG -------------
 server_ip = '127.0.0.1' # localhost
@@ -186,7 +188,19 @@ class SiFTShell(cmd.Cmd):
         sckt.close()
         return True
 
-
+# (FI) : Show finger print -- line 166
+def accept_server_key(fingerprint):
+    print('Fingerpring: ' + fingerprint)
+    print('Make youre to compare it from what you got from server')
+    while True:
+        answer = input('Do you accept this key? yes or no')
+        if answer in ('y', 'yes', 'Y', 'YES', 'Yes'):
+            return True
+        elif answer in ('n' , 'no', 'N', 'NO', 'No'):
+            return False
+        else: 
+            print('Please answer yes or no')
+    
 # --------------------------------------
 if __name__ == '__main__':
 
@@ -199,8 +213,17 @@ if __name__ == '__main__':
     else:
         print('Connection to server established on ' + server_ip + ':' + str(server_port))
 
-    key = bytes.fromhex('0000000000000000000000000000000000000000000000000000000000000000')
-    mtp = SiFT_MTP(sckt,key)
+    # (FI)"Init runs first, directly on TCP, before MTP exists"
+    initp = SiFT_INIT(sckt)
+    try:
+        key_sending, key_recieved = initp.handle_init_client(accept_server_key)
+    except SiFT_INIT_Error as e:
+        print('SiFT_INIT_Error: ' + e.err_msg)
+        sys.exit(1)
+
+    # (FI) "the client sends with K_cli_to_srv and receives with K_srv_to_cli"
+    mtp = SiFT_MTP(sckt, key_sending, key_recieved)
+        
     loginp = SiFT_LOGIN(mtp)
 
     print()
