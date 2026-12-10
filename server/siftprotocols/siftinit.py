@@ -16,7 +16,7 @@ from Crypto.Random import get_random_bytes
 from Crypto.Hash import SHA256
 from Crypto.Signature import eddsa
 
-from siftprotocols.siftmtp import SiFT_MTP, SiFT_MTP_Error
+# from siftprotocols.siftmtp import SiFT_MTP, SiFT_MTP_Error
 
 class SiFT_INIT_Error(Exception):
     def __init__(self, err_msg):
@@ -49,9 +49,9 @@ class SiFT_INIT:
             try:
                 chunk = self.peer_socket.recv(n-bytes_count)
             except:
-                raise SiFT_MTP_Error('Unable to receive via peer socket')
+                raise SiFT_INIT_Error('Unable to receive via peer socket')
             if not chunk: 
-                raise SiFT_MTP_Error('Connection with peer is broken')
+                raise SiFT_INIT_Error('Connection with peer is broken')
             bytes_received += chunk
             bytes_count += len(chunk)
         return bytes_received
@@ -65,37 +65,64 @@ class SiFT_INIT:
         return parsed_msg_hdr
 
     def receive_msg(self):
-        # if self.msg_len < self.size_msg_hdr + self.size_mac_len:
-        # 	raise SiFT_MTP_Error('Invalid header message length')
         
         try:
             msg_hdr = self.receive_bytes(self.size_msg_hdr)
-        except SiFT_MTP_Error as e:
-            raise SiFT_MTP_Error('Unable to receive message header --> ' + e.err_msg)
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to receive message header --> ' + e.err_msg)
 
         if len(msg_hdr) != self.size_msg_hdr: 
-            raise SiFT_MTP_Error('Incomplete message header received')
+            raise SiFT_INIT_Error('Incomplete message header received')
         
         parsed_msg_hdr = self.parse_msg_header(msg_hdr)
 
         if parsed_msg_hdr['ver'] != self.msg_hdr_ver:
-            raise SiFT_MTP_Error('Unsupported version found in message header')
+            raise SiFT_INIT_Error('Unsupported version found in message header')
 
         if parsed_msg_hdr['typ'] not in self.msg_types:
-            raise SiFT_MTP_Error('Unknown message type found in message header')
+            raise SiFT_INIT_Error('Unknown message type found in message header')
         
 
         msg_len = int.from_bytes(parsed_msg_hdr['len'], byteorder='big')
 
         try:
             msg_body = self.receive_bytes(msg_len - self.size_msg_hdr)
-        except SiFT_MTP_Error as e:
-            raise SiFT_MTP_Error('Unable to receive message body --> ' + e.err_msg)
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to receive message body --> ' + e.err_msg)
 
         if len(msg_body) != msg_len - self.size_msg_hdr: 
-            raise SiFT_MTP_Error('Incomplete message body reveived')
+            raise SiFT_INIT_Error('Incomplete message body reveived')
         
         return msg_body
+
+    def send_bytes(self, bytes_to_send):
+        try:
+            self.peer_socket.sendall(bytes_to_send)
+        except:
+            raise SiFT_INIT_Error('Unable to send via peer socket')
+
+    def send_msg(self, msg_type, msg_payload):
+
+        # build encrypted message
+        msg_size = self.size_msg_hdr + len(msg_payload) + self.size_mac_len
+        msg_hdr_len = msg_size.to_bytes(self.size_msg_hdr_len, byteorder='big')
+
+        # header = 		ver  	   |    typ   |  	 len    /
+        msg_hdr = self.msg_hdr_ver + msg_type + msg_hdr_len
+
+        # DEBUG 
+        if self.DEBUG:
+            print('INIT message to send (' + str(msg_size) + '):')
+            print('HDR (' + str(len(msg_hdr)) + '): ' + msg_hdr.hex())
+            print('BDY (' + str(len(msg_payload)) + '): ')
+            print(msg_payload.hex())
+            print('------------------------------------------')
+        # DEBUG 
+
+        try:
+            self.send_bytes(msg_hdr + msg_payload)
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to send message to peer --> ' + e.err_msg)
         
 
     def build_client_hello(self, client_pk, nonce_cli):
@@ -120,19 +147,19 @@ class SiFT_INIT:
 
         payload = self.build_client_hello(client_pk, nonce_cli)
         try:
-            self.mtp.send_msg(self.mtp.type_init_client_hello, payload)
-        except SiFT_MTP_Error as e:
+            self.send_msg(self.type_init_client_hello, payload)
+        except SiFT_INIT_Error as e:
             raise SiFT_INIT_Error('Unable to send client hello --> ' + e.err_msg)
 
         return sk_cli, nonce_cli
 
     def receive_server_hello(self):
         try:
-            msg_type, payload = self.mtp.receive_msg()
-        except  SiFT_MTP_Error as e:
+            msg_type, payload = self.receive_msg()
+        except  SiFT_INIT_Error as e:
             raise SiFT_INIT_Error('Unable to receive server hello --> ' + e.err_msg)
 
-        if msg_type != self.mtp.type_init_server_hello:
+        if msg_type != self.type_init_server_hello:
             raise SiFT_INIT_Error('Server hello expected, but received something else')
 
         return self.parse_server_hello(payload)
@@ -152,11 +179,11 @@ class SiFT_INIT:
     
     def server_hello(self, sk_srv):
         try:
-            msg_type, payload = self.mtp.receive_msg()
-        except  SiFT_MTP_Error as e:
+            msg_type, payload = self.receive_msg()
+        except  SiFT_INIT_Error as e:
             raise SiFT_INIT_Error('Unable to receive client hello --> ' + e.err_msg)
 
-        if msg_type != self.mtp.type_init_client_hello:
+        if msg_type != self.type_init_client_hello:
             raise SiFT_INIT_Error('Client hello expected, but received something else')
 
         client_pk_raw, nonce_cli = self.parse_client_hello(payload)
