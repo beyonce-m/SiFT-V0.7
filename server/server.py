@@ -4,6 +4,8 @@ import sys, threading, socket, getpass
 from siftprotocols.siftmtp import SiFT_MTP, SiFT_MTP_Error
 from siftprotocols.siftlogin import SiFT_LOGIN, SiFT_LOGIN_Error
 from siftprotocols.siftcmd import SiFT_CMD, SiFT_CMD_Error
+from siftprotocols.siftinit import SiFT_INIT, SiFT_INIT_Error
+from Crypto.PublicKey import ECC
 
 
 class Server:
@@ -54,6 +56,28 @@ class Server:
 
     def handle_client(self, client_socket, addr):
         print('New client on ' + addr[0] + ':' + str(addr[1]))
+
+        # Generate server longstanding key pair
+        # key = ECC.generate(curve="Ed25519")
+        # private_key = key.export_key(format="PEM",
+        #         passphrase='ait-budapest',
+        #         use_pkcs8=True,
+        #         protection="PBKDF2WithHMAC-SHA256AndAES256-CBC",
+        #         prot_params={"iteration_count": 131072, "salt_size": 16})
+        # public_key = key.public_key().export_key(format='PEM')
+        # with open("private_key.pem", "wt") as f:
+        #     f.write(private_key)
+        # with open("public_key.pem", "wt") as f:
+        #     f.write(public_key)
+
+        # Load longstanding public/private key pair
+        f = open("private_key.pem", "rt")
+        private_kb = f.read()
+        private_key = ECC.import_key(private_kb, passphrase='ait-budapest')
+        f = open("public_key.pem", "rt")
+        public_key = f.read()
+
+        init = SiFT_INIT(client_socket)
 
         mtp = SiFT_MTP(client_socket, self.key)
 
