@@ -307,8 +307,6 @@ class SiFT_INIT:
 
     def handle_init_server(self, sk_srv):
         try:
-            # type, body, hdr+body
-            # msg_type, payload, client_hello_msg
             msg_hdr, msg_body = self.receive_msg(self.type_client_hello)
         except SiFT_INIT_Error as e:
             raise SiFT_INIT_Error('Unable to receive client hello --> ' + e.err_msg)
