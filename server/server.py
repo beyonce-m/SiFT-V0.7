@@ -6,7 +6,7 @@ from siftprotocols.siftlogin import SiFT_LOGIN, SiFT_LOGIN_Error
 from siftprotocols.siftcmd import SiFT_CMD, SiFT_CMD_Error
 from siftprotocols.siftinit import SiFT_INIT, SiFT_INIT_Error
 from Crypto.PublicKey import ECC
-
+from Crypto.Hash import SHA256
 
 class Server:
     def __init__(self):
@@ -27,8 +27,6 @@ class Server:
         self.server_socket.listen(5)
         print('Listening on ' + self.server_ip + ':' + str(self.server_port))
         self.accept_connections()
-
-# TODO -- Server must load SK/PK server and pass to INIT protocol
 
 
     def load_users(self, usersfile):
@@ -55,31 +53,49 @@ class Server:
 
 
     def handle_client(self, client_socket, addr):
+
         print('New client on ' + addr[0] + ':' + str(addr[1]))
 
         # Generate server longstanding key pair
         # key = ECC.generate(curve="Ed25519")
-        # private_key = key.export_key(format="PEM",
+        # private_key_protected = key.export_key(format="PEM",
         #         passphrase='ait-budapest',
         #         use_pkcs8=True,
-        #         protection="PBKDF2WithHMAC-SHA256AndAES256-CBC",
+        #         protection="PBKDF2WithHMAC-SHA512AndAES256-CBC",
         #         prot_params={"iteration_count": 131072, "salt_size": 16})
-        # public_key = key.public_key().export_key(format='PEM')
-        # with open("private_key.pem", "wt") as f:
-        #     f.write(private_key)
-        # with open("public_key.pem", "wt") as f:
-        #     f.write(public_key)
+        # f = open("private_key.pem", "wt")
+        # f.write(private_key_protected)
+        # f.close()
 
         # Load longstanding public/private key pair
         f = open("private_key.pem", "rt")
         private_kb = f.read()
-        private_key = ECC.import_key(private_kb, passphrase='ait-budapest')
-        f = open("public_key.pem", "rt")
-        public_key = f.read()
+        f.close()
+        svr_private_key = ECC.import_key(private_kb, passphrase='ait-budapest')
+        svr_public_key = svr_private_key.public_key()
+        pk_srv_bytes = svr_public_key.export_key(format="raw")  # 32 bytes
+
+        # Display SHA-256 fingerprint on server startup
+
+        server_hash = SHA256.new(pk_srv_bytes)
+        server_hash = server_hash.digest().hex()
+        print(f"Server public key fingerprint: {server_hash}")
+
+        if svr_private_key.curve != "Ed25519":
+            raise ValueError("Loaded key is not Ed25519")
+
 
         init = SiFT_INIT(client_socket)
 
-        mtp = SiFT_MTP(client_socket, self.key)
+        try:
+            cli_to_srv, srv_to_cli = init.handle_init_server(svr_private_key)
+        except SiFT_INIT_Error as e:
+            print('SiFT_INIT_Error: ' + e.err_msg)
+            print('Closing connection with client on ' + addr[0] + ':' + str(addr[1]))
+            client_socket.close()
+            return
+
+        mtp = SiFT_MTP(peer_socket=client_socket, key_sending=srv_to_cli, key_recieved=cli_to_srv)
 
         loginp = SiFT_LOGIN(mtp)
         users = self.load_users(self.server_usersfile)

@@ -1,3 +1,4 @@
+import hashlib
 from Crypto.PublicKey import ECC
 from Crypto.Random import get_random_bytes
 from Crypto.Hash import SHA256, HMAC
@@ -6,18 +7,18 @@ import hmac
 from Crypto.Protocol.DH import key_agreement, import_x25519_public_key
 from Crypto.Protocol.KDF import HKDF
 
-from siftprotocols.siftmtp import SiFT_MTP, SiFT_MTP_Error
-
 #It runs directly on top of TCP, since MTP cannot be used before its keys exist.
 
 class SiFT_INIT_Error(Exception):
     def __init__(self, err_msg):
         self.err_msg = err_msg
 
+
 class SiFT_INIT:
     def __init__(self, peer_socket):
 
         self.DEBUG = True
+
         # --------- CONSTANTS ------------
         #(FI): "SiFT v0.7 Init messages have an 8-byte header consiting of ver,typ,len"
         self.msg_hdr_ver = b'\x00\x07'
@@ -25,7 +26,6 @@ class SiFT_INIT:
         self.size_msg_hdr_ver = 2
         self.size_msg_hdr_typ = 2
         self.size_msg_hdr_len = 4
-
 
         # "After establishing the TCP connection, the client generates an ephemeral X25519 key pair (sk_cli, client_pk)
         # and a fresh 32-byte random nonce_cli, and sends the init_client_hello message."
@@ -39,7 +39,7 @@ class SiFT_INIT:
         self.type_client_hello = b'\x00\x01'
         self.type_server_hello = b'\x00\x02'
         self.type_client_finished = b'\x00\x03'
-        self.type_server_finished =b'\x00\x04'
+        self.type_server_finished = b'\x00\x04'
         
          # every message has a fixed length (header included) -- start looking at line 141
         self.msg_lens = {
@@ -68,7 +68,6 @@ class SiFT_INIT:
         parsed_msg_hdr['len'] = msg_hdr[i:i+self.size_msg_hdr_len]
         return parsed_msg_hdr
 
-          
     # receives n bytes from the peer socket
     def receive_bytes(self, n):
         bytes_received = b''
@@ -83,7 +82,7 @@ class SiFT_INIT:
             bytes_received += chunk
             bytes_count += len(chunk)
         return bytes_received
-    
+
     
     #(FI) it first reads the 8-byte header and checks that ver is `00 07`, that typ is the type of the one message expected at that point,
     # and that len is the fixed length of that type.
@@ -122,7 +121,6 @@ class SiFT_INIT:
             self.peer_socket.sendall(bytes_to_send)
         except:
             raise SiFT_INIT_Error('Unable to send via peer socket')
-
 
     # builds and sends an Init message returns the complete message (header + body)
     def send_msg(self, msg_type, msg_body):
@@ -228,17 +226,27 @@ class SiFT_INIT:
         client_hello_struct['client_pk'] = sk_cli.public_key().export_key(format='raw')
         client_hello_struct['nonce_cli'] = get_random_bytes(self.size_nonce)
 
-        client_hello = self.send_msg(self.type_client_hello, self.build_client_hello(client_hello_struct))
+        try:
+            client_hello = self.send_msg(self.type_client_hello, self.build_client_hello(client_hello_struct))
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to send client hello --> ' + e.err_msg)
+        
 
         # 2. server hello
-        msg_hdr, msg_body = self.receive_msg(self.type_server_hello)
+        try:
+            msg_hdr, msg_body = self.receive_msg(self.type_server_hello)
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to receive server hello response --> ' + e.err_msg)
+        
         server_hello = msg_hdr + msg_body
         server_hello_struct = self.parse_server_hello(msg_body)
 
-        # 3. server verification: signature first, and only then ask the user - line 166
-        server_hello_unsigned = server_hello[:-self.size_signature]   # first 104 bytes -- line 189
+        # 3. server verification: signature first, and only then ask the user
+        server_hello_unsigned = server_hello[:-self.size_signature]   # first 104 bytes
         self.signature_verification(server_hello_struct['PK_srv'], client_hello, server_hello_unsigned, server_hello_struct['signature'])
 
+        # TODO accept/reject the given key
+        
         if accept_key(self.fingerprint(server_hello_struct['PK_srv'])) != True:
             raise SiFT_INIT_Error('Server key was rejected by the user')
 
@@ -252,13 +260,92 @@ class SiFT_INIT:
 
         # 6. client finished
         client_finished = self.compute_finished(keys['K_cli_finished'], transcript_hash)
-        self.send_msg(self.type_client_finished, client_finished)
+        try:
+            self.send_msg(self.type_client_finished, client_finished)
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to send client finished --> ' + e.err_msg)
+        
 
         # 8. completion: check the server finished value (Spec line 183, constant-time comparison)
-        msg_hdr, msg_body = self.receive_msg(self.type_server_finished)
+        try:
+            msg_hdr, msg_body = self.receive_msg(self.type_server_finished)
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to receive server finished response --> ' + e.err_msg)
+        
         expected_server_finished = self.compute_finished(keys['K_srv_finished'], transcript_hash)
         if not hmac.compare_digest(msg_body, expected_server_finished):
             raise SiFT_INIT_Error('Server finished value is invalid')
 
         self.peer_socket.settimeout(None)   # back to normal for MTP
         return keys['K_cli_to_srv'], keys['K_srv_to_cli']
+
+    def derive_keys_server(self, sk_eph, client_pk_raw, client_hello_msg, server_hello_msg):
+        def raw_kdf(shared_x):
+            return shared_x
+        try:
+            client_pk = ECC.construct(curve='Curve25519',
+                                      point_x=int.from_bytes(client_pk_raw, 'little'))
+            ss = key_agreement(static_priv=sk_eph, static_pub=client_pk, kdf=raw_kdf)
+        except (ValueError, TypeError):
+            raise SiFT_INIT_Error('X25519 public key rejected')
+        if ss == bytes(32):
+            raise SiFT_INIT_Error('Invalid shared secret (low order point?)')
+
+        H = SHA256.new(b'SiFT v0.7 transcript' + client_hello_msg + server_hello_msg).digest()
+        prk = hmac.new(H, ss, hashlib.sha256).digest()
+
+        def expand(info):
+            return hmac.new(prk, info + b'\x01', hashlib.sha256).digest()
+
+        keys = {
+            'cli_to_srv':   expand(b'SiFT v0.7 K_cli_to_srv'),
+            'srv_to_cli':   expand(b'SiFT v0.7 K_srv_to_cli'),
+            'cli_finished': expand(b'SiFT v0.7 K_cli_finished'),
+            'srv_finished': expand(b'SiFT v0.7 K_srv_finished'),
+        }
+        return keys, H
+
+    def handle_init_server(self, sk_srv):
+        try:
+            # type, body, hdr+body
+            # msg_type, payload, client_hello_msg
+            msg_hdr, msg_body = self.receive_msg(self.type_client_hello)
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to receive client hello --> ' + e.err_msg)
+        
+        client_hello_msg = msg_hdr + msg_body
+        client_pk_raw = msg_body[:32]
+
+        sk_eph = ECC.generate(curve='Curve25519')
+        server_pk = sk_eph.public_key().export_key(format='raw')
+        nonce_srv = get_random_bytes(32)
+        PK_srv = sk_srv.public_key().export_key(format='raw')
+
+        unsigned_body = server_pk + nonce_srv + PK_srv                  # 96 bytes
+        unsigned_hdr = self.msg_hdr_ver + self.type_server_hello + (168).to_bytes(4, 'big')
+        sig_data = b'SiFT v0.7' + client_hello_msg + unsigned_hdr + unsigned_body   # 185 bytes
+        signature = eddsa.new(sk_srv, 'rfc8032').sign(sig_data)         # 64 bytes
+
+        try:
+            server_hello_msg = self.send_msg(self.type_server_hello, unsigned_body + signature)
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to send sever hello --> ' + e.err_msg)
+
+        keys, H = self.derive_keys_server(sk_eph, client_pk_raw, client_hello_msg, server_hello_msg)
+
+        try:
+            msg_hdr, payload = self.receive_msg(self.type_client_finished)
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to receive client finished --> ' + e.err_msg)
+
+        expected = hmac.new(keys['cli_finished'], H, hashlib.sha256).digest()
+        if not hmac.compare_digest(payload, expected):
+            raise SiFT_INIT_Error('Key confirmation failed (client finished is wrong)')
+
+        try:
+            self.send_msg(self.type_server_finished,
+                                  hmac.new(keys['srv_finished'], H, hashlib.sha256).digest())
+        except SiFT_INIT_Error as e:
+            raise SiFT_INIT_Error('Unable to send server finished --> ' + e.err_msg)
+
+        return keys['cli_to_srv'], keys['srv_to_cli']

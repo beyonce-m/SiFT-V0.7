@@ -191,7 +191,7 @@ class SiFTShell(cmd.Cmd):
 # (FI) : Show finger print -- line 166
 def accept_server_key(fingerprint):
     print('Fingerpring: ' + fingerprint)
-    print('Make youre to compare it from what you got from server')
+    print('Make sure to compare hash to official server hash')
     while True:
         answer = input('Do you accept this key? yes or no')
         if answer in ('y', 'yes', 'Y', 'YES', 'Yes'):
